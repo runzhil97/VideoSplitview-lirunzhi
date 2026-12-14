@@ -1,41 +1,88 @@
+
 name: Build Chinese Windows version
+
 on:
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
   build:
     runs-on: windows-2025
     timeout-minutes: 45
+
+    env:
+      PUB_CACHE: 'D:\pc'
+
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+
+      - name: Enable Windows long paths
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
+
       - name: Extract patched source
         shell: pwsh
         run: |
-          $out = [System.IO.File]::Create((Join-Path $PWD 'source.zip'))
+          $out = [System.IO.File]::Create("D:\source.zip")
           try {
             foreach ($part in @('source.part1', 'source.part2')) {
               $inputFile = [System.IO.File]::OpenRead((Join-Path $PWD $part))
-              try { $inputFile.CopyTo($out) } finally { $inputFile.Dispose() }
+              try {
+                $inputFile.CopyTo($out)
+              } finally {
+                $inputFile.Dispose()
+              }
             }
-          } finally { $out.Dispose() }
-          Expand-Archive -LiteralPath source.zip -DestinationPath src
+          } finally {
+            $out.Dispose()
+          }
+
+          Expand-Archive -LiteralPath 'D:\source.zip' -DestinationPath 'D:\vs-src' -Force
+          Move-Item 'D:\vs-src\video-splitview-0.0.50' 'D:\vs'
+
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.50.3'
           channel: stable
           architecture: x64
-      - name: Build Windows x64
-        working-directory: src/video-splitview-0.0.50
+
+      - name: Install dependencies
+        working-directory: 'D:\vs'
         shell: pwsh
         run: |
           flutter --version
           flutter pub get
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Fix Cargokit hidden paths
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path $env:PUB_CACHE -Filter resolve_symlinks.ps1 -Recurse -Force
+          foreach ($file in $files) {
+            $content = Get-Content -LiteralPath $file.FullName -Raw
+            $content = $content.Replace('Get-Item $realPath', 'Get-Item -Force -LiteralPath $realPath')
+            Set-Content -LiteralPath $file.FullName -Value $content -Encoding utf8
+            Write-Host "Patched $($file.FullName)"
+          }
+
+      - name: Build Windows x64
+        working-directory: 'D:\vs'
+        shell: pwsh
+        run: |
           flutter build windows --release
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
       - uses: actions/upload-artifact@v4
         with:
           name: VideoSplitview-ZH-Windows-x64
-          path: src/video-splitview-0.0.50/build/windows/x64/runner/Release/
+          path: D:/vs/build/windows/x64/runner/Release/
           if-no-files-found: error
           retention-days: 7
